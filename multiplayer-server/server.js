@@ -6,6 +6,7 @@ const PORT = Number(process.env.PORT || 3001);
 const rooms = new Map();
 const clients = new WeakMap();
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function gridlockCode(){const start=crypto.randomInt(10000);for(let i=0;i<10000;i++){const c=String((start+i)%10000).padStart(4,'0');if(!rooms.has(c))return c;}return null;}
 function code(){let c;do{c=Array.from(crypto.randomBytes(6),v=>alphabet[v%alphabet.length]).join('')}while(rooms.has(c));return c;}
 function send(ws,obj){if(ws?.readyState===WebSocket.OPEN){if(obj.type==='snapshot'&&ws.bufferedAmount>48000)return;if(obj.type==='input'&&ws.bufferedAmount>16000)return;ws.send(JSON.stringify(obj));}}
 function lobbyState(room){const seats=[room.host,room.guest,...room.extra];for(const peer of seats)send(peer,{type:'lobby_state',slots:seats.map(Boolean),mode:room.mode||'classic'});}
@@ -29,14 +30,14 @@ wss.on('connection',ws=>{
   const user=clients.get(ws);
   if(!user){
    if(m.type==='create'){
-    const c=code();rooms.set(c,{code:c,host:ws,guest:null,extra:[null,null],mode:'classic',started:false,created:Date.now()});clients.set(ws,{code:c,role:'host',slot:1});send(ws,{type:'created',code:c,slot:1});lobbyState(rooms.get(c));return;
+    const game=m.game==='gridlock'?'gridlock':'square-off',c=game==='gridlock'?gridlockCode():code();if(c===null){send(ws,{type:'error',message:'All room codes are in use. Try again later.'});return;}rooms.set(c,{game,code:c,host:ws,guest:null,extra:[null,null],mode:'classic',started:false,created:Date.now()});clients.set(ws,{code:c,role:'host',slot:1});send(ws,{type:'created',code:c,slot:1});lobbyState(rooms.get(c));return;
    }
    if(m.type==='join'){
     const c=String(m.code||'').trim().toUpperCase(),room=rooms.get(c);
-    if(!room){send(ws,{type:'error',message:'Room not found. Check the code.'});return}
+    if(!room||room.game!==(m.game==='gridlock'?'gridlock':'square-off')){send(ws,{type:'error',message:'Room not found. Check the code.'});return}
     if(room.started){send(ws,{type:'error',message:'Match already started.'});return}
-    const slot=!room.guest?2:!room.extra[0]?3:!room.extra[1]?4:0;
-    if(!slot){send(ws,{type:'error',message:'Room is full (4 players max).'});return}
+    const slot=!room.guest?2:room.game==='gridlock'?0:!room.extra[0]?3:!room.extra[1]?4:0;
+    if(!slot){send(ws,{type:'error',message:room.game==='gridlock'?'Room is full (2 players max).':'Room is full (4 players max).'});return}
     if(slot===2)room.guest=ws;else room.extra[slot-3]=ws;
     clients.set(ws,{code:c,role:slot===2?'guest':'spectator',slot});
     send(ws,{type:'joined',code:c,slot});
@@ -47,7 +48,7 @@ wss.on('connection',ws=>{
   }
   const room=rooms.get(user.code);if(!room)return;
   const peer=user.role==='host'?room.guest:room.host;
-  if(user.role==='host'&&m.type==='set_mode'&&!room.started){
+  if(room.game!=='gridlock'&&user.role==='host'&&m.type==='set_mode'&&!room.started){
    if(m.mode==='classic'||m.mode==='ffa'){room.mode=m.mode;lobbyState(room)}
    return;
   }
